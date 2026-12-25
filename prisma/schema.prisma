@@ -1,0 +1,328 @@
+// use prisma-8
+capabilities {
+  +postgres18
+  +postgresDriver
+}
+
+enum RoleCode {
+  USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum JobType {
+  PO
+  NON_PO
+}
+
+enum JobStatus {
+  DRAFT
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum SourceDocumentType {
+  PO
+  CONTRACT
+}
+
+enum SavingStatus {
+  DRAFT
+  POSTED
+  REVERSED
+}
+
+// 1. Akun & Role
+model Role {
+  id          Int      @id @default(autoincrement())
+  code        RoleCode @unique
+  name        String
+  description String?
+
+  users       User[]
+
+  @@map("roles")
+}
+
+model User {
+  id              Int                 @id @default(autoincrement())
+  roleId          Int
+  email           String              @unique
+  username        String?             @unique
+  name            String?
+  password        String
+  isActive        Boolean             @default(true)
+  createdAt       DateTime            @default(now()) @onCreate(now())
+  updatedAt       temporal.UpdatedAt
+
+  role            Role                @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  jobsCreated     Job[]               @relation("JobCreator")
+  savingsCreated  SavingTransaction[] @relation("SavingCreator")
+  statusHistories JobStatusHistory[]
+  progressUpdates JobProgressUpdate[]
+  activityLogs    ActivityLog[]
+
+  @@map("users")
+}
+
+// 2. Anggaran (tahun, pos dinamis, alokasi per pos + prioritas)
+model BudgetYear {
+  id          Int                @id @default(autoincrement())
+  year        Int                @unique
+  isActive    Boolean            @default(false)
+
+  allocations BudgetAllocation[]
+  jobs        Job[]
+
+  @@map("budget_years")
+}
+
+model BudgetPost {
+  id          Int                @id @default(autoincrement())
+  code        String             @unique
+  slug        String             @unique
+  name        String
+  description String?
+  isActive    Boolean            @default(true)
+  sortOrder   Int                @default(1)
+
+  allocations BudgetAllocation[]
+
+  @@map("budget_posts")
+}
+
+model BudgetAllocation {
+  id                 Int                     @id @default(autoincrement())
+  budgetYearId       Int
+  budgetPostId       Int
+  paguAmount         NumericBigNumber(18, 2)
+  allocationPriority Int                     @default(1)
+  isActive           Boolean                 @default(true)
+
+  budgetYear         BudgetYear              @relation(fields: [budgetYearId], references: [id], onDelete: Cascade)
+  budgetPost         BudgetPost              @relation(fields: [budgetPostId], references: [id], onDelete: Restrict)
+  sources            JobBudgetSource[]
+  savings            SavingTransaction[]
+
+  @@unique([budgetYearId, budgetPostId])
+  @@index([budgetYearId, allocationPriority])
+  @@map("budget_allocations")
+}
+
+// 3. Pekerjaan & Sumber Dana Multi-Pos
+model Job {
+  id              Int                     @id @default(autoincrement())
+  budgetYearId    Int
+  createdById     Int
+  code            String
+  name            String
+  jobType         JobType
+  status          JobStatus               @default(DRAFT)
+  targetAmount    NumericBigNumber(18, 2)
+  vendorName      String?
+  contractStart   DateTime?
+  contractEnd     DateTime?
+  createdAt       DateTime                @default(now()) @onCreate(now())
+  updatedAt       temporal.UpdatedAt
+
+  budgetYear      BudgetYear              @relation(fields: [budgetYearId], references: [id], onDelete: Cascade)
+  createdBy       User                    @relation("JobCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  budgetSources   JobBudgetSource[]
+  prDocument      PrDocument?
+  poDocuments     PoDocument[]
+  notaDinasDoc    NotaDinasDocument?
+  contracts       ContractDocument[]
+  savings         SavingTransaction[]
+  statusHistories JobStatusHistory[]
+  progressUpdates JobProgressUpdate[]
+
+  @@unique([budgetYearId, code])
+  @@index([budgetYearId, jobType, status])
+  @@map("jobs")
+}
+
+model JobBudgetSource {
+  id                 Int                     @id @default(autoincrement())
+  jobId              Int
+  budgetAllocationId Int
+  amount             NumericBigNumber(18, 2)
+  isActive           Boolean                 @default(true)
+
+  job                Job                     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  budgetAllocation   BudgetAllocation        @relation(fields: [budgetAllocationId], references: [id], onDelete: Restrict)
+
+  @@unique([jobId, budgetAllocationId])
+  @@map("job_budget_sources")
+}
+
+// 4. Dokumen Alur PO (PR -> PO -> RID)
+model PrDocument {
+  id         Int                     @id @default(autoincrement())
+  jobId      Int                     @unique
+  docNumber  String
+  docDate    DateTime
+  amount     NumericBigNumber(18, 2)
+  attachment String?
+  createdAt  DateTime                @default(now()) @onCreate(now())
+
+  job        Job                     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@map("pr_documents")
+}
+
+model PoDocument {
+  id         Int                     @id @default(autoincrement())
+  jobId      Int
+  docNumber  String
+  docDate    DateTime
+  amount     NumericBigNumber(18, 2)
+  isFinal    Boolean                 @default(false)
+  attachment String?
+  createdAt  DateTime                @default(now()) @onCreate(now())
+
+  job        Job                     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  rids       RidDocument[]
+  savings    SavingTransaction[]
+
+  @@unique([jobId, docNumber])
+  @@map("po_documents")
+}
+
+model RidDocument {
+  id           Int                     @id @default(autoincrement())
+  poDocumentId Int
+  docNumber    String
+  docDate      DateTime
+  amount       NumericBigNumber(18, 2)
+  attachment   String?
+  createdAt    DateTime                @default(now()) @onCreate(now())
+
+  poDocument   PoDocument              @relation(fields: [poDocumentId], references: [id], onDelete: Cascade)
+
+  @@unique([poDocumentId, docNumber])
+  @@map("rid_documents")
+}
+
+// 5. Dokumen Alur NON_PO (Nota Dinas -> Kontrak -> Invoice)
+model NotaDinasDocument {
+  id         Int                     @id @default(autoincrement())
+  jobId      Int                     @unique
+  docNumber  String
+  docDate    DateTime
+  amount     NumericBigNumber(18, 2)
+  attachment String?
+  createdAt  DateTime                @default(now()) @onCreate(now())
+
+  job        Job                     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@map("nota_dinas_documents")
+}
+
+model ContractDocument {
+  id         Int                     @id @default(autoincrement())
+  jobId      Int
+  docNumber  String
+  docDate    DateTime
+  amount     NumericBigNumber(18, 2)
+  isFinal    Boolean                 @default(false)
+  attachment String?
+  createdAt  DateTime                @default(now()) @onCreate(now())
+
+  job        Job                     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  invoices   InvoiceDocument[]
+  savings    SavingTransaction[]
+
+  @@unique([jobId, docNumber])
+  @@map("contract_documents")
+}
+
+model InvoiceDocument {
+  id                 Int                     @id @default(autoincrement())
+  contractDocumentId Int
+  docNumber          String
+  docDate            DateTime
+  amount             NumericBigNumber(18, 2)
+  attachment         String?
+  createdAt          DateTime                @default(now()) @onCreate(now())
+
+  contractDocument   ContractDocument        @relation(fields: [contractDocumentId], references: [id], onDelete: Cascade)
+
+  @@unique([contractDocumentId, docNumber])
+  @@map("invoice_documents")
+}
+
+// 6. Saving Hasil Negosiasi
+model SavingTransaction {
+  id                       Int                     @id @default(autoincrement())
+  jobId                    Int
+  sourceBudgetAllocationId Int
+  sourceDocumentType       SourceDocumentType
+  poDocumentId             Int?
+  contractDocumentId       Int?
+  initialAmount            NumericBigNumber(18, 2)
+  finalAmount              NumericBigNumber(18, 2)
+  savingAmount             NumericBigNumber(18, 2)
+  savingDate               DateTime
+  status                   SavingStatus            @default(DRAFT)
+  reversalOfId             Int?
+  createdById              Int
+  createdAt                DateTime                @default(now()) @onCreate(now())
+
+  job                      Job                     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  sourceBudgetAllocation   BudgetAllocation        @relation(fields: [sourceBudgetAllocationId], references: [id], onDelete: Restrict)
+  poDocument               PoDocument?             @relation(fields: [poDocumentId], references: [id], onDelete: Restrict)
+  contractDocument         ContractDocument?       @relation(fields: [contractDocumentId], references: [id], onDelete: Restrict)
+  reversalOf               SavingTransaction?      @relation("SavingReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversals                SavingTransaction[]     @relation("SavingReversal")
+  createdBy                User                    @relation("SavingCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([jobId, status])
+  @@map("saving_transactions")
+}
+
+// 7. Riwayat Status, Progres & Aktivitas
+model JobStatusHistory {
+  id          Int        @id @default(autoincrement())
+  jobId       Int
+  changedById Int
+  fromStatus  JobStatus?
+  toStatus    JobStatus
+  note        String?
+  changedAt   DateTime   @default(now()) @onCreate(now())
+
+  job         Job        @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  changedBy   User       @relation(fields: [changedById], references: [id], onDelete: Restrict)
+
+  @@map("job_status_history")
+}
+
+model JobProgressUpdate {
+  id          Int      @id @default(autoincrement())
+  jobId       Int
+  updatedById Int
+  stageLabel  String
+  description String
+  createdAt   DateTime @default(now()) @onCreate(now())
+
+  job         Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  updatedBy   User     @relation(fields: [updatedById], references: [id], onDelete: Restrict)
+
+  @@map("job_progress_updates")
+}
+
+model ActivityLog {
+  id         Int      @id @default(autoincrement())
+  actorId    Int?
+  entityName String
+  entityId   Int
+  action     String
+  beforeData Json?
+  afterData  Json?
+  createdAt  DateTime @default(now()) @onCreate(now())
+
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityName, entityId])
+  @@map("activity_logs")
+}
