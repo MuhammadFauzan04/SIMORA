@@ -1,17 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "../../../../../prisma/db";
 import { verifyPassword } from "../../../../lib/password";
+import {
+  createSessionToken,
+  DEFAULT_TTL_SECONDS,
+  ROLE_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+} from "../../../../lib/session";
 
-const ROLE_HOME: Record<string, string> = {
+const ROLE_HOME = {
   USER: "/user/dashboard",
   ADMIN: "/admin",
   SUPER_ADMIN: "/super-admin",
-};
+} as const;
+
+type RoleCode = keyof typeof ROLE_HOME;
 
 type RoleRow = {
   id: number;
   code: string;
 };
+
+function isRoleCode(value: string): value is RoleCode {
+  return value === "USER" || value === "ADMIN" || value === "SUPER_ADMIN";
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -36,7 +48,7 @@ export async function POST(request: NextRequest) {
 
     if (!user || !verifyPassword(password, user.password)) {
       return NextResponse.json(
-        { error: "Email atau kata sandi salah" },
+        { error: "Email atau username dan kata sandi salah" },
         { status: 401 }
       );
     }
@@ -53,51 +65,76 @@ export async function POST(request: NextRequest) {
       role?: string | { code?: string } | null;
     };
 
-    let roleCode = "";
+    let rawRoleCode = "";
     if (typeof userWithRole.role === "string") {
-      roleCode = userWithRole.role.toUpperCase();
+      rawRoleCode = userWithRole.role.trim().toUpperCase();
     } else if (userWithRole.role && typeof userWithRole.role === "object") {
-      roleCode = String(userWithRole.role.code ?? "").toUpperCase();
+      rawRoleCode = String(userWithRole.role.code ?? "").trim().toUpperCase();
     }
 
-    if (!roleCode && userWithRole.roleId != null) {
+    if (!rawRoleCode && userWithRole.roleId != null) {
       const roleRecord = (await db.orm.public.Role
         .where({ id: userWithRole.roleId })
         .first()) as RoleRow | null | undefined;
-      roleCode = String(roleRecord?.code ?? "").toUpperCase();
+      rawRoleCode = String(roleRecord?.code ?? "").trim().toUpperCase();
     }
 
-    if (!roleCode) {
+    if (!rawRoleCode || !isRoleCode(rawRoleCode)) {
       return NextResponse.json(
-        { error: "Role akun tidak ditemukan" },
+        { error: "Role akun tidak ditemukan atau tidak valid" },
         { status: 403 }
       );
     }
 
-    if (requestedRole && roleCode !== requestedRole) {
+    if (requestedRole && rawRoleCode !== requestedRole) {
       return NextResponse.json(
-        { error: "Peran akun tidak sesuai" },
+        {
+          error:
+            requestedRole === "ADMIN"
+              ? "Akun ini tidak memiliki akses Admin"
+              : "Peran akun tidak sesuai",
+        },
         { status: 403 }
       );
     }
+
+    const isAdmin = rawRoleCode === "ADMIN" || rawRoleCode === "SUPER_ADMIN";
+    const redirectTo = ROLE_HOME[rawRoleCode];
 
     const response = NextResponse.json({
       success: true,
+      isAdmin,
       user: {
         id: user.id,
         name: user.name,
         email: user.email,
-        role: roleCode,
+        role: rawRoleCode,
+        isAdmin,
       },
-      redirectTo: ROLE_HOME[roleCode] ?? "/user/dashboard",
+      redirectTo,
     });
 
-    response.cookies.set("portal_session", String(user.id), {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
+    const sessionToken = createSessionToken(user.id, rawRoleCode);
+
+    const isHttps =
+      request.nextUrl.protocol === "https:" ||
+      request.headers.get("x-forwarded-proto") === "https";
+
+    const cookieOptions = {
+      sameSite: "lax" as const,
+      secure: process.env.NODE_ENV === "production" && isHttps,
       path: "/",
-      maxAge: 60 * 60 * 8,
+      maxAge: DEFAULT_TTL_SECONDS,
+    };
+
+    response.cookies.set(SESSION_COOKIE_NAME, sessionToken, {
+      ...cookieOptions,
+      httpOnly: true,
+    });
+
+    response.cookies.set(ROLE_COOKIE_NAME, rawRoleCode, {
+      ...cookieOptions,
+      httpOnly: false,
     });
 
     return response;

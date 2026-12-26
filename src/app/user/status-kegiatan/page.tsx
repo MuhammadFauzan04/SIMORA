@@ -535,7 +535,7 @@ export default function RekapStatusKegiatanPage() {
                 onClick={() => setSelected(null)}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
               >
-                Tutup
+                <X size={14} /> Tutup
               </button>
             </div>
 

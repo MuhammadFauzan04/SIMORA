@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowRight } from "lucide-react";
+import { Pool } from "pg";
 import { getSessionUser } from "@/lib/session";
 import { DashboardShell } from "@/components/dashboard-shell";
 
-export const instant = false;
-
 interface RekapPos {
+  id: number;
+  code: string;
+  slug: string;
   name: string;
   pagu: number;
   alokasi: number;
@@ -14,42 +16,40 @@ interface RekapPos {
   serapanBadgeClass: string;
 }
 
-const REKAP_POS: RekapPos[] = [
-  {
-    name: "Operasi sistem",
-    pagu: 8.6,
-    alokasi: 8.6,
-    realisasi: 6.45,
-    serapanBadgeClass: "bg-sky-50 text-sky-700",
-  },
-  {
-    name: "Pemeliharaan aset",
-    pagu: 6.4,
-    alokasi: 6.4,
-    realisasi: 4.48,
-    serapanBadgeClass: "bg-sky-50 text-sky-700",
-  },
-  {
-    name: "Investasi & pengembangan",
-    pagu: 7.2,
-    alokasi: 7.2,
-    realisasi: 4.32,
-    serapanBadgeClass: "bg-indigo-50 text-indigo-700",
-  },
-  {
-    name: "Administrasi & umum",
-    pagu: 2.8,
-    alokasi: 2.8,
-    realisasi: 1.96,
-    serapanBadgeClass: "bg-sky-50 text-sky-700",
-  },
+const SERAPAN_BADGE_CLASSES = [
+  "bg-sky-50 text-sky-700",
+  "bg-sky-50 text-sky-700",
+  "bg-indigo-50 text-indigo-700",
+  "bg-sky-50 text-sky-700",
 ];
 
-function formatMiliar(value: number) {
-  return `Rp ${value.toLocaleString("id-ID", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })} M`;
+const globalForPg = globalThis as unknown as { __userLaporanPagePgPool?: Pool };
+
+function getPgPool(): Pool {
+  if (!globalForPg.__userLaporanPagePgPool) {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) {
+      throw new Error("DATABASE_URL belum dikonfigurasi.");
+    }
+    globalForPg.__userLaporanPagePgPool = new Pool({ connectionString });
+  }
+  return globalForPg.__userLaporanPagePgPool;
+}
+
+function formatRupiahCompact(amount: number) {
+  if (Math.abs(amount) >= 1_000_000_000) {
+    return `Rp ${(amount / 1_000_000_000).toLocaleString("id-ID", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} M`;
+  }
+  if (Math.abs(amount) >= 1_000_000) {
+    return `Rp ${(amount / 1_000_000).toLocaleString("id-ID", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} jt`;
+  }
+  return `Rp ${amount.toLocaleString("id-ID")}`;
 }
 
 function formatPersen(part: number, total: number, decimals = 0) {
@@ -61,15 +61,103 @@ function formatPersen(part: number, total: number, decimals = 0) {
   })}%`;
 }
 
+async function loadRekapFromDb(year = 2026): Promise<{
+  year: number;
+  items: RekapPos[];
+}> {
+  const pool = getPgPool();
+
+  const yearRes = await pool.query<{ id: number; year: number }>(
+    `SELECT id, year
+     FROM budget_years
+     WHERE year = $1
+     ORDER BY "isActive" DESC, id DESC
+     LIMIT 1`,
+    [year]
+  );
+
+  const budgetYear = yearRes.rows[0];
+  if (!budgetYear) {
+    return { year, items: [] };
+  }
+
+  const rowsRes = await pool.query<{
+    allocationId: number;
+    code: string;
+    slug: string;
+    name: string;
+    paguAmount: string;
+    realisasiAmount: string;
+  }>(
+    `
+    SELECT
+      ba.id AS "allocationId",
+      bp.code,
+      bp.slug,
+      bp.name,
+      COALESCE(ba."paguAmount", 0)::text AS "paguAmount",
+      COALESCE(realisasi.total, 0)::text AS "realisasiAmount"
+    FROM budget_allocations ba
+    JOIN budget_posts bp ON bp.id = ba."budgetPostId"
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(SUM(jbs.amount), 0) AS total
+      FROM job_budget_sources jbs
+      JOIN jobs j ON j.id = jbs."jobId"
+      WHERE jbs."budgetAllocationId" = ba.id
+        AND jbs."isActive" = true
+        AND j."budgetYearId" = $1
+        AND j.status <> 'CANCELLED'
+    ) realisasi ON true
+    WHERE ba."budgetYearId" = $1
+      AND ba."isActive" = true
+      AND bp."isActive" = true
+    ORDER BY COALESCE(bp."sortOrder", ba.id) ASC, bp.name ASC
+    `,
+    [budgetYear.id]
+  );
+
+  const items: RekapPos[] = rowsRes.rows.map((row, idx) => {
+    const pagu = Number(row.paguAmount) || 0;
+    const realisasi = Number(row.realisasiAmount) || 0;
+    return {
+      id: row.allocationId,
+      code: row.code,
+      slug: row.slug,
+      name: row.name,
+      pagu,
+      alokasi: pagu,
+      realisasi,
+      serapanBadgeClass:
+        SERAPAN_BADGE_CLASSES[idx % SERAPAN_BADGE_CLASSES.length],
+    };
+  });
+
+  return { year: budgetYear.year, items };
+}
+
 export default async function LaporanPage() {
   const user = await getSessionUser();
   if (!user) redirect("/");
   if (user.role === "ADMIN") redirect("/admin");
   if (user.role === "SUPER_ADMIN") redirect("/super-admin");
 
-  const totalPagu = REKAP_POS.reduce((sum, item) => sum + item.pagu, 0);
-  const totalAlokasi = REKAP_POS.reduce((sum, item) => sum + item.alokasi, 0);
-  const totalRealisasi = REKAP_POS.reduce(
+  let dbError: string | null = null;
+  let rekapData: { year: number; items: RekapPos[] } = {
+    year: 2026,
+    items: [],
+  };
+
+  try {
+    rekapData = await loadRekapFromDb(2026);
+  } catch {
+    dbError = "Gagal memuat rekap anggaran & realisasi dari database.";
+  }
+
+  const { year, items: rekapPos } = rekapData;
+
+  const totalPagu = rekapPos.reduce((sum, item) => sum + item.pagu, 0);
+  const totalAlokasi = rekapPos.reduce((sum, item) => sum + item.alokasi, 0);
+  const totalRealisasi = rekapPos.reduce(
     (sum, item) => sum + item.realisasi,
     0,
   );
@@ -98,14 +186,20 @@ export default async function LaporanPage() {
           </p>
         </div>
 
+        {dbError && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-5 py-3.5 text-xs font-medium text-red-700">
+            {dbError}
+          </div>
+        )}
+
         {/* 3 Summary Cards */}
         <section className="grid gap-4 md:grid-cols-3">
           <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <p className="text-xs font-medium text-slate-500">Pagu ditetapkan</p>
             <p className="mt-2 text-2xl font-extrabold tracking-tight text-[#082f49] sm:text-3xl">
-              {formatMiliar(totalPagu)}
+              {formatRupiahCompact(totalPagu)}
             </p>
-            <p className="mt-2 text-xs text-slate-500">Tahun anggaran 2026</p>
+            <p className="mt-2 text-xs text-slate-500">Tahun anggaran {year}</p>
           </div>
 
           <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
@@ -113,7 +207,7 @@ export default async function LaporanPage() {
               Anggaran teralokasi
             </p>
             <p className="mt-2 text-2xl font-extrabold tracking-tight text-[#082f49] sm:text-3xl">
-              {formatMiliar(totalAlokasi)}
+              {formatRupiahCompact(totalAlokasi)}
             </p>
             <p className="mt-2 text-xs text-slate-500">
               {persenTeralokasi}% dari total pagu
@@ -125,10 +219,10 @@ export default async function LaporanPage() {
               Realisasi tercatat
             </p>
             <p className="mt-2 text-2xl font-extrabold tracking-tight text-[#082f49] sm:text-3xl">
-              {formatMiliar(totalRealisasi)}
+              {formatRupiahCompact(totalRealisasi)}
             </p>
             <p className="mt-2 text-xs text-slate-500">
-              Posisi 30 November 2026
+              Data live PostgreSQL · TA {year}
             </p>
           </div>
         </section>
@@ -141,11 +235,11 @@ export default async function LaporanPage() {
                 Rekap per pos
               </h2>
               <p className="text-xs text-slate-500">
-                Seluruh nominal disajikan dalam miliar rupiah.
+                Nominal otomatis menyesuaikan skala (jt / M) dari database.
               </p>
             </div>
             <span className="rounded-lg bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700">
-              30 Nov 2026
+              TA {year} · {rekapPos.length} pos
             </span>
           </div>
 
@@ -163,53 +257,67 @@ export default async function LaporanPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {REKAP_POS.map((pos) => {
-                    const sisaPagu = pos.pagu - pos.realisasi;
-                    return (
-                      <tr
-                        key={pos.name}
-                        className="transition hover:bg-slate-50/80"
+                  {rekapPos.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="px-6 py-8 text-center text-sm text-slate-500"
                       >
-                        <td className="px-6 py-4 font-semibold text-slate-900">
-                          {pos.name}
-                        </td>
-                        <td className="px-4 py-4 text-right font-medium text-slate-700 tabular-nums">
-                          {formatMiliar(pos.pagu)}
-                        </td>
-                        <td className="px-4 py-4 text-right font-medium text-slate-700 tabular-nums">
-                          {formatMiliar(pos.alokasi)}
-                        </td>
-                        <td className="px-4 py-4 text-right font-medium text-slate-700 tabular-nums">
-                          {formatMiliar(pos.realisasi)}
-                        </td>
-                        <td className="px-4 py-4 text-right font-medium text-slate-700 tabular-nums">
-                          {formatMiliar(sisaPagu)}
-                        </td>
-                        <td className="px-6 py-4 text-right tabular-nums">
-                          <span
-                            className={`inline-flex rounded-md px-2.5 py-1 text-xs font-bold ${pos.serapanBadgeClass}`}
-                          >
-                            {formatPersen(pos.realisasi, pos.pagu, 0)}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                        Belum ada data alokasi anggaran untuk tahun {year}.
+                      </td>
+                    </tr>
+                  ) : (
+                    rekapPos.map((pos) => {
+                      const sisaPagu = pos.pagu - pos.realisasi;
+                      return (
+                        <tr
+                          key={pos.id}
+                          className="transition hover:bg-slate-50/80"
+                        >
+                          <td className="px-6 py-4 font-semibold text-slate-900">
+                            <div>{pos.name}</div>
+                            <div className="text-[11px] font-normal text-slate-400">
+                              {pos.code}
+                            </div>
+                          </td>
+                          <td className="px-4 py-4 text-right font-medium text-slate-700 tabular-nums">
+                            {formatRupiahCompact(pos.pagu)}
+                          </td>
+                          <td className="px-4 py-4 text-right font-medium text-slate-700 tabular-nums">
+                            {formatRupiahCompact(pos.alokasi)}
+                          </td>
+                          <td className="px-4 py-4 text-right font-medium text-slate-700 tabular-nums">
+                            {formatRupiahCompact(pos.realisasi)}
+                          </td>
+                          <td className="px-4 py-4 text-right font-medium text-slate-700 tabular-nums">
+                            {formatRupiahCompact(sisaPagu)}
+                          </td>
+                          <td className="px-6 py-4 text-right tabular-nums">
+                            <span
+                              className={`inline-flex rounded-md px-2.5 py-1 text-xs font-bold ${pos.serapanBadgeClass}`}
+                            >
+                              {formatPersen(pos.realisasi, pos.pagu, 0)}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
                 <tfoot>
                   <tr className="border-t border-slate-200 bg-[#f8fbff] font-bold text-[#082f49]">
                     <td className="px-6 py-4">Total</td>
                     <td className="px-4 py-4 text-right tabular-nums">
-                      {formatMiliar(totalPagu)}
+                      {formatRupiahCompact(totalPagu)}
                     </td>
                     <td className="px-4 py-4 text-right tabular-nums">
-                      {formatMiliar(totalAlokasi)}
+                      {formatRupiahCompact(totalAlokasi)}
                     </td>
                     <td className="px-4 py-4 text-right tabular-nums">
-                      {formatMiliar(totalRealisasi)}
+                      {formatRupiahCompact(totalRealisasi)}
                     </td>
                     <td className="px-4 py-4 text-right tabular-nums">
-                      {formatMiliar(totalSisa)}
+                      {formatRupiahCompact(totalSisa)}
                     </td>
                     <td className="px-6 py-4 text-right tabular-nums">
                       {formatPersen(totalRealisasi, totalPagu, 2)}
@@ -238,8 +346,9 @@ export default async function LaporanPage() {
 
           {/* Info Callout */}
           <div className="rounded-xl bg-sky-50/90 px-5 py-3.5 text-xs text-sky-800">
-            Rekap ini memakai data simulasi. Pagu dan alokasi bernilai sama
-            karena seluruh pagu sudah dialokasikan.
+            Rekap ini membaca pagu dan realisasi langsung dari database
+            PostgreSQL (TA {year}). Serapan adalah persentase realisasi terhadap
+            pagu.
           </div>
         </section>
       </div>
