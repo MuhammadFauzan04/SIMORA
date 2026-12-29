@@ -161,14 +161,13 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     const isActive = userRecord.isActive !== false;
     if (!isActive) return null;
 
-    const role = await resolveRoleFromUser(userRecord);
-    if (!role) return null;
+    if (!(await resolveRoleFromUser(userRecord))) return null;
 
     return {
       id: Number(userRecord.id),
       name: (userRecord.name as string | null | undefined) ?? null,
       email: String(userRecord.email ?? ""),
-      role,
+      role: payload.role,
       isActive,
     };
   } catch {

@@ -2,26 +2,29 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { ClipboardList, FilePlus2, FolderClock, MapPin } from "lucide-react";
 
 interface NavItem {
   label: string;
   href: string;
-  badgeChevron?: boolean;
+  icon: typeof ClipboardList;
 }
 
 const ADMIN_NAV: NavItem[] = [
   {
     label: "Inisiasi Pekerjaan PO",
-    href: "/admin/pekerjaan/po",
-    badgeChevron: true,
+    href: "/admin/po",
+    icon: FilePlus2,
   },
   {
     label: "Inisiasi Pekerjaan Non-PO",
-    href: "/admin/pekerjaan/non-po",
+    href: "/admin/non-po",
+    icon: ClipboardList,
   },
   {
     label: "Lanjutkan Pekerjaan",
-    href: "/admin/pekerjaan/lanjutkan",
+    href: "/admin/lanjutkan",
+    icon: FolderClock,
   },
 ];
 
@@ -29,53 +32,64 @@ export default function AdminSidebar() {
   const pathname = usePathname();
 
   return (
-    <aside className="flex w-60 shrink-0 flex-col bg-[#084c7e] text-white">
-      <div className="flex items-center gap-3 border-b border-white/10 px-4 py-4">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-white text-sm font-bold text-[#084c7e]">
-          ⚡
+    <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col bg-[#083358] text-white lg:flex">
+      <div className="flex items-center gap-3 px-6 py-6">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#facc15] font-black text-[#0284c7] shadow-sm">
+          <span className="text-lg">⚡</span>
         </div>
-        <div className="leading-tight">
-          <div className="text-sm font-semibold tracking-tight">
-            PLN UPB Tello
-          </div>
-          <div className="text-[10px] font-medium tracking-widest text-sky-200">
+        <div>
+          <p className="text-sm font-bold leading-tight">PLN UPB Tello</p>
+          <p className="text-[10px] tracking-[0.18em] text-sky-200/80">
             MAKASSAR
-          </div>
+          </p>
         </div>
       </div>
 
-      <div className="flex-1 px-3 py-5">
-        <div className="mb-2.5 px-2 text-[10px] font-semibold uppercase tracking-wider text-sky-200/80">
+      <nav
+        aria-label="Navigasi Admin"
+        className="flex-1 overflow-y-auto px-3 py-2"
+      >
+        <p className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-sky-200/60">
           Administrasi
-        </div>
+        </p>
 
-        <nav aria-label="Navigasi Admin" className="space-y-1">
+        <ul className="space-y-1">
           {ADMIN_NAV.map((item) => {
-            const isActive =
-              pathname === item.href ||
-              (item.href === "/admin/pekerjaan/po" && pathname === "/admin");
+            const Icon = item.icon;
+            const isActive = pathname === item.href;
 
             return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-xs font-medium transition ${
-                  isActive
-                    ? "bg-[#14659e] text-white shadow-xs"
-                    : "text-sky-100/90 hover:bg-white/10 hover:text-white"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <span className="text-[11px] opacity-80">↗</span>
-                  <span>{item.label}</span>
-                </span>
-                {isActive && item.badgeChevron && (
-                  <span className="text-xs text-sky-200">›</span>
-                )}
-              </Link>
+              <li key={item.href}>
+                <Link
+                  href={item.href}
+                  className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition ${
+                    isActive
+                      ? "bg-[#124a78] text-white shadow-sm"
+                      : "text-sky-100/80 hover:bg-white/10 hover:text-white"
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Icon
+                      size={17}
+                      className={isActive ? "text-sky-300" : "text-sky-200/70"}
+                    />
+                    <span>{item.label}</span>
+                  </span>
+                </Link>
+              </li>
             );
           })}
-        </nav>
+        </ul>
+      </nav>
+
+      <div className="border-t border-white/10 px-6 py-4">
+        <div className="flex items-start gap-2.5">
+          <MapPin size={16} className="mt-0.5 shrink-0 text-sky-300" />
+          <div>
+            <p className="text-xs font-semibold text-white">UPB Tello Makassar</p>
+            <p className="text-[11px] text-sky-200/70">Portal keuangan internal</p>
+          </div>
+        </div>
       </div>
     </aside>
   );

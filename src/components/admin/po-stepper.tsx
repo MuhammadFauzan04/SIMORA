@@ -4,7 +4,9 @@ export type PoStage = "PR" | "PO" | "RID";
 
 interface PoStepperProps {
   stage: PoStage;
+  currentStage?: PoStage;
   onSelectStage?: (stage: PoStage) => void;
+  labels?: Partial<Record<PoStage, { activeLabel: string; idleLabel: string }>>;
 }
 
 const STAGES: { key: PoStage; code: string; activeLabel: string; idleLabel: string }[] = [
@@ -13,7 +15,15 @@ const STAGES: { key: PoStage; code: string; activeLabel: string; idleLabel: stri
   { key: "RID", code: "03", activeLabel: "RID · Aktif", idleLabel: "RID" },
 ];
 
-export default function PoStepper({ stage, onSelectStage }: PoStepperProps) {
+export default function PoStepper({
+  stage,
+  currentStage,
+  onSelectStage,
+  labels,
+}: PoStepperProps) {
+  const stageRank: Record<PoStage, number> = { PR: 0, PO: 1, RID: 2 };
+  const activeStage = currentStage ?? stage;
+
   return (
     <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2">
       {STAGES.map((item, idx) => {
@@ -21,11 +31,19 @@ export default function PoStepper({ stage, onSelectStage }: PoStepperProps) {
         const isDone =
           (item.key === "PR" && (stage === "PO" || stage === "RID")) ||
           (item.key === "PO" && stage === "RID");
+        const isSelectable =
+          item.key === activeStage ||
+          stageRank[item.key] === stageRank[activeStage] + 1;
 
+        const itemLabels = labels?.[item.key];
         const content = (
           <>
             <span className="font-semibold">{item.code}</span>
-            <span>{isCurrent ? item.activeLabel : item.idleLabel}</span>
+            <span>
+              {isCurrent
+                ? itemLabels?.activeLabel ?? item.activeLabel
+                : itemLabels?.idleLabel ?? item.idleLabel}
+            </span>
           </>
         );
 
@@ -34,7 +52,9 @@ export default function PoStepper({ stage, onSelectStage }: PoStepperProps) {
             ? "bg-[#084c7e] text-white"
             : isDone
               ? "bg-sky-50 text-[#084c7e]"
-              : "text-slate-500 hover:bg-slate-50"
+              : isSelectable
+                ? "text-slate-500 hover:bg-slate-50"
+                : "cursor-not-allowed text-slate-300"
         }`;
 
         return (
@@ -42,6 +62,7 @@ export default function PoStepper({ stage, onSelectStage }: PoStepperProps) {
             {onSelectStage ? (
               <button
                 type="button"
+                disabled={!isSelectable}
                 onClick={() => onSelectStage(item.key)}
                 className={className}
               >

@@ -107,6 +107,10 @@ function isPoStage(value: unknown): value is PoStage {
   return value === "PR" || value === "PO" || value === "RID";
 }
 
+function stageRank(stage: PoStage): number {
+  return stage === "PR" ? 0 : stage === "PO" ? 1 : 2;
+}
+
 function isJobStatus(value: unknown): value is JobStatusValue {
   return (
     value === "DRAFT" ||
@@ -480,6 +484,13 @@ async function handleSave(
       ? values.status
       : "DRAFT";
 
+    if (mode === "create" && stage === "RID") {
+      return NextResponse.json(
+        { error: "Pekerjaan baru harus dimulai dari tahap PR atau PO." },
+        { status: 400 }
+      );
+    }
+
     const validSources = values.budgetSources
       .filter((s) => String(s.budgetAllocationId ?? "").trim() !== "")
       .map((src) => ({
@@ -548,8 +559,26 @@ async function handleSave(
     let previousStatus: string | null = null;
 
     if (mode === "update") {
-      const existingRes = await client.query<{ id: number; status: string }>(
-        `SELECT id, status FROM jobs WHERE id = $1 LIMIT 1`,
+      const existingRes = await client.query<{
+        id: number;
+        status: string;
+        hasPo: boolean;
+        hasRid: boolean;
+      }>(
+        `SELECT j.id,
+                j.status,
+                EXISTS (
+                  SELECT 1 FROM po_documents WHERE "jobId" = j.id
+                ) AS "hasPo",
+                EXISTS (
+                  SELECT 1
+                  FROM rid_documents rid
+                  JOIN po_documents po ON po.id = rid."poDocumentId"
+                  WHERE po."jobId" = j.id
+                ) AS "hasRid"
+         FROM jobs j
+         WHERE j.id = $1
+         LIMIT 1`,
         [jobId]
       );
       if ((existingRes.rowCount ?? 0) === 0) {
@@ -561,6 +590,24 @@ async function handleSave(
       }
       previousStatus = existingRes.rows[0].status;
       resolvedJobId = existingRes.rows[0].id;
+
+      const currentStage: PoStage = existingRes.rows[0].hasRid
+        ? "RID"
+        : existingRes.rows[0].hasPo
+          ? "PO"
+          : "PR";
+      if (
+        stageRank(stage) > stageRank(currentStage) + 1 ||
+        stageRank(stage) < stageRank(currentStage)
+      ) {
+        await client.query("ROLLBACK");
+        return NextResponse.json(
+          {
+            error: `Tahap ${stage} tidak dapat dilompati dari tahap ${currentStage}. Alur yang berlaku adalah PR → PO → RID.`,
+          },
+          { status: 400 }
+        );
+      }
 
       await client.query(
         `UPDATE jobs

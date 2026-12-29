@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
+import PosSelection from "./pos-selection";
 import PoStepper, { type PoStage } from "./po-stepper";
 
 export type JobStatusValue = "DRAFT" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
@@ -146,6 +147,11 @@ function buildInitialValues(initial?: Partial<PoFormValues>): PoFormValues {
   };
 }
 
+function attachmentFileName(attachment?: string) {
+  if (!attachment) return "";
+  return attachment.split("/").pop()?.split("?")[0] ?? attachment;
+}
+
 export default function PoInitiationForm({
   budgetAllocations,
   selectedJobId = null,
@@ -175,29 +181,10 @@ export default function PoInitiationForm({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const initialValuesRef = useRef(initialValues);
-  initialValuesRef.current = initialValues;
-
-  useEffect(() => {
-    const nextValues = buildInitialValues(initialValuesRef.current);
-    setStage(initialStage);
-    setValues(nextValues);
-    setCustomStageLabel(
-      nextValues.progressStageLabel &&
-        !STANDARD_STAGE_LABELS.includes(
-          nextValues.progressStageLabel as (typeof STANDARD_STAGE_LABELS)[number]
-        )
-        ? nextValues.progressStageLabel
-        : ""
-    );
-    setAttachments({ pr: null, po: null, rid: null });
-    setErrorMsg(null);
-    setStatusMsg(null);
-  }, [selectedJobId, initialStage]);
-
   const isEditing = Boolean(selectedJobId);
   const isPoStage = stage === "PO" || stage === "RID";
   const isRidStage = stage === "RID";
+  const isDraft = values.status === "DRAFT";
 
   const selectedDropdownStage = STANDARD_STAGE_LABELS.includes(
     values.progressStageLabel as (typeof STANDARD_STAGE_LABELS)[number]
@@ -244,6 +231,34 @@ export default function PoInitiationForm({
     });
   }
 
+  function selectBudgetAllocation(allocationId: number) {
+    setValues((prev) => {
+      const allocationIdValue = String(allocationId);
+      const emptyIndex = prev.budgetSources.findIndex(
+        (source) => !source.budgetAllocationId
+      );
+
+      if (emptyIndex >= 0) {
+        return {
+          ...prev,
+          budgetSources: prev.budgetSources.map((source, index) =>
+            index === emptyIndex
+              ? { ...source, budgetAllocationId: allocationIdValue }
+              : source
+          ),
+        };
+      }
+
+      return {
+        ...prev,
+        budgetSources: [
+          ...prev.budgetSources,
+          { budgetAllocationId: allocationIdValue, amount: "0" },
+        ],
+      };
+    });
+  }
+
   const totalBudgetSourceAmount = useMemo(
     () =>
       values.budgetSources.reduce(
@@ -264,7 +279,7 @@ export default function PoInitiationForm({
     Math.abs(totalBudgetSourceAmount - prNumericAmount) / totalBudgetSourceAmount >
       0.25;
 
-  function validate(): string | null {
+  function validate(targetStage: PoStage = stage): string | null {
     if (!values.code.trim()) return "Kode pekerjaan (Job.code) wajib diisi.";
     if (!values.name.trim()) return "Nama pekerjaan (Job.name) wajib diisi.";
 
@@ -300,11 +315,17 @@ export default function PoInitiationForm({
       return "Tanggal berakhir kontrak tidak boleh lebih awal dari tanggal mulai.";
     }
 
-    if (isPoStage && (!values.poDocNumber.trim() || !values.poDocDate)) {
+    if (
+      (targetStage === "PO" || targetStage === "RID") &&
+      (!values.poDocNumber.trim() || !values.poDocDate)
+    ) {
       return "Nomor dan tanggal PO wajib diisi pada tahap PO.";
     }
 
-    if (isRidStage && (!values.ridDocNumber.trim() || !values.ridDocDate)) {
+    if (
+      targetStage === "RID" &&
+      (!values.ridDocNumber.trim() || !values.ridDocDate)
+    ) {
       return "Nomor dan tanggal RID wajib diisi pada tahap RID.";
     }
 
@@ -315,21 +336,23 @@ export default function PoInitiationForm({
     return null;
   }
 
-  async function commit(mode: "create" | "update") {
-    const err = validate();
+  async function commit(
+    mode: "create" | "update",
+    targetStage: PoStage = stage
+  ) {
+    const err = validate(targetStage);
     if (err) {
       setErrorMsg(err);
       return;
     }
 
-    const resolvedStageLabel =
-      selectedDropdownStage === "LAINNYA"
-        ? customStageLabel.trim() || stage
-        : values.progressStageLabel.trim() || stage;
-
     const normalizedValues: PoFormValues = {
       ...values,
-      progressStageLabel: resolvedStageLabel,
+      progressStageLabel: targetStage,
+      status:
+        targetStage === "PO" && values.status === "DRAFT"
+          ? "IN_PROGRESS"
+          : values.status,
       budgetSources: values.budgetSources.map((src) => ({
         ...src,
         amount: String(normalizeNumeric(src.amount)),
@@ -343,13 +366,42 @@ export default function PoInitiationForm({
 
     if (onSubmit) {
       await onSubmit(
-        { stage, values: normalizedValues, attachments },
+        { stage: targetStage, values: normalizedValues, attachments },
         mode
       );
       return;
     }
 
-    setStatusMsg(`Payload tahap ${stage} siap dikirim ke /api/jobs/po.`);
+    setStatusMsg(`Payload tahap ${targetStage} siap dikirim ke /api/jobs/po.`);
+  }
+
+  function resetForm() {
+    setStage(initialStage);
+    setValues(buildInitialValues(initialValues));
+    setCustomStageLabel(
+      initialValues?.progressStageLabel &&
+        !STANDARD_STAGE_LABELS.includes(
+          initialValues.progressStageLabel as (typeof STANDARD_STAGE_LABELS)[number]
+        )
+        ? initialValues.progressStageLabel
+        : ""
+    );
+    setAttachments({ pr: null, po: null, rid: null });
+    setErrorMsg(null);
+    setStatusMsg(null);
+  }
+
+  function advanceTo(nextStage: PoStage) {
+    setStage(nextStage);
+    setValues((prev) => ({
+      ...prev,
+      progressStageLabel: nextStage,
+      status: nextStage === "PO" && prev.status === "DRAFT"
+        ? "IN_PROGRESS"
+        : prev.status,
+    }));
+    setErrorMsg(null);
+    setStatusMsg(null);
   }
 
   async function handleFormSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -361,6 +413,7 @@ export default function PoInitiationForm({
     <div className="space-y-4">
       <PoStepper
         stage={stage}
+        currentStage={initialStage}
         onSelectStage={(nextStage) => {
           setStage(nextStage);
           setCustomStageLabel("");
@@ -466,81 +519,17 @@ export default function PoInitiationForm({
           </div>
         </section>
 
-        {/* 2. Sumber Dana Multi-Pos (JobBudgetSource) */}
-        <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-semibold text-slate-800">
-                2. Sumber Dana Multi-Pos (JobBudgetSource)
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                Total alokasi pos: Rp{" "}
-                {totalBudgetSourceAmount.toLocaleString("id-ID")}
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={addBudgetSource}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-            >
-              + Tambah pos
-            </button>
-          </div>
-
-          <div className="space-y-2.5">
-            {values.budgetSources.map((src, idx) => (
-              <div
-                key={`source-${idx}`}
-                className="grid gap-3 md:grid-cols-[1.6fr_1fr_auto]"
-              >
-                <select
-                  aria-label={`Pos anggaran ${idx + 1}`}
-                  value={src.budgetAllocationId}
-                  disabled={isSubmitting}
-                  onChange={(e) =>
-                    updateBudgetSource(idx, {
-                      budgetAllocationId: e.target.value,
-                    })
-                  }
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-                >
-                  <option value="">Pilih alokasi pos anggaran</option>
-                  {budgetAllocations.map((opt) => (
-                    <option key={opt.id} value={String(opt.id)}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-
-                <div className="flex items-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
-                  <span className="mr-2 text-slate-400">Rp</span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    aria-label={`Nominal pos ${idx + 1}`}
-                    value={src.amount}
-                    disabled={isSubmitting}
-                    onChange={(e) =>
-                      updateBudgetSource(idx, { amount: e.target.value })
-                    }
-                    placeholder="0"
-                    className="w-full bg-transparent outline-none"
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  disabled={values.budgetSources.length <= 1 || isSubmitting}
-                  onClick={() => removeBudgetSource(idx)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
-                >
-                  Hapus
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
+        <PosSelection
+          allocations={budgetAllocations}
+          sources={values.budgetSources}
+          isSubmitting={isSubmitting}
+          onSelect={selectBudgetAllocation}
+          onUpdateAmount={(sourceIndex, amount) =>
+            updateBudgetSource(sourceIndex, { amount })
+          }
+          onRemove={removeBudgetSource}
+          onAdd={addBudgetSource}
+        />
 
         {/* 3. Dokumen PR (PrDocument) */}
         <section className="space-y-3">
@@ -619,9 +608,14 @@ export default function PoInitiationForm({
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"
             />
             {values.prAttachmentName && (
-              <span className="mt-1 block text-[11px] text-slate-500">
-                File terpilih: {values.prAttachmentName}
-              </span>
+              <a
+                href={values.prAttachmentName}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 block text-[11px] font-medium text-sky-700 hover:underline"
+              >
+                Dokumen tersimpan: {attachmentFileName(values.prAttachmentName)}
+              </a>
             )}
           </label>
         </section>
@@ -720,6 +714,17 @@ export default function PoInitiationForm({
               <span>PO Final</span>
             </label>
           </div>
+
+          {values.poAttachmentName && (
+            <a
+              href={values.poAttachmentName}
+              target="_blank"
+              rel="noreferrer"
+              className="block text-[11px] font-medium text-sky-700 hover:underline"
+            >
+              Dokumen PO tersimpan: {attachmentFileName(values.poAttachmentName)}
+            </a>
+          )}
 
           <div className="grid gap-4 pt-1 md:grid-cols-3">
             <label className="block text-xs">
@@ -846,6 +851,16 @@ export default function PoInitiationForm({
               }}
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 disabled:text-slate-400"
             />
+            {values.ridAttachmentName && (
+              <a
+                href={values.ridAttachmentName}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 block text-[11px] font-medium text-sky-700 hover:underline"
+              >
+                Dokumen RID tersimpan: {attachmentFileName(values.ridAttachmentName)}
+              </a>
+            )}
           </label>
         </section>
 
@@ -925,21 +940,63 @@ export default function PoInitiationForm({
           </p>
 
           <div className="flex items-center gap-2">
-            <button
-              type="submit"
-              disabled={isSubmitting || isEditing}
-              className="rounded-lg bg-[#084c7e] px-4 py-2 text-xs font-medium text-white hover:bg-[#063c64] disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {isSubmitting && !isEditing ? "Menyimpan..." : "Simpan"}
-            </button>
-            <button
-              type="button"
-              disabled={!isEditing || isSubmitting}
-              onClick={() => void commit("update")}
-              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {isSubmitting && isEditing ? "Memperbarui..." : "Perbarui"}
-            </button>
+            {!isEditing || isDraft ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={resetForm}
+                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Batalkan
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="rounded-lg bg-[#084c7e] px-4 py-2 text-xs font-medium text-white hover:bg-[#063c64] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {isSubmitting ? "Menyimpan..." : "Simpan"}
+                </button>
+              </>
+            ) : stage === "PR" || stage === "PO" ? (
+              <>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {isSubmitting ? "Memperbarui..." : "Perbarui"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() =>
+                    advanceTo(stage === "PR" ? "PO" : "RID")
+                  }
+                  className="rounded-lg bg-[#084c7e] px-4 py-2 text-xs font-medium text-white hover:bg-[#063c64] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Lanjut ke tahap {stage === "PR" ? "PO" : "RID"}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={resetForm}
+                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Batalkan
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="rounded-lg bg-[#084c7e] px-4 py-2 text-xs font-medium text-white hover:bg-[#063c64] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {isSubmitting ? "Memperbarui..." : "Perbarui"}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </form>
